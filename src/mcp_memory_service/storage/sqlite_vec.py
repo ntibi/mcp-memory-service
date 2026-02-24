@@ -654,7 +654,7 @@ SOLUTIONS:
             self.conn.execute('''
                 CREATE TABLE IF NOT EXISTS memories (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    content_hash TEXT UNIQUE NOT NULL,
+                    content_hash TEXT NOT NULL,
                     content TEXT NOT NULL,
                     tags TEXT,
                     memory_type TEXT,
@@ -678,7 +678,45 @@ SOLUTIONS:
                     logger.info("Migration complete: deleted_at column added")
             except Exception as e:
                 logger.warning(f"Migration check for deleted_at (non-fatal): {e}")
-            
+
+            # Migration: Remove UNIQUE constraint from content_hash to allow
+            # re-inserting after soft-delete. SQLite doesn't support DROP CONSTRAINT,
+            # so we recreate the table.
+            try:
+                cursor = self.conn.execute("PRAGMA index_list(memories)")
+                has_unique_hash = any(
+                    row[1] == 'sqlite_autoindex_memories_1' and row[2] == 1
+                    for row in cursor.fetchall()
+                )
+                if has_unique_hash:
+                    logger.info("Migrating database: Removing UNIQUE constraint from content_hash...")
+                    self.conn.execute('ALTER TABLE memories RENAME TO memories_old')
+                    self.conn.execute('''
+                        CREATE TABLE memories (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            content_hash TEXT NOT NULL,
+                            content TEXT NOT NULL,
+                            tags TEXT,
+                            memory_type TEXT,
+                            metadata TEXT,
+                            created_at REAL,
+                            updated_at REAL,
+                            created_at_iso TEXT,
+                            updated_at_iso TEXT,
+                            deleted_at REAL DEFAULT NULL
+                        )
+                    ''')
+                    self.conn.execute('''
+                        INSERT INTO memories SELECT * FROM memories_old
+                    ''')
+                    self.conn.execute('DROP TABLE memories_old')
+                    self.conn.execute('CREATE INDEX IF NOT EXISTS idx_content_hash ON memories(content_hash)')
+                    self.conn.execute('CREATE INDEX IF NOT EXISTS idx_deleted_at ON memories(deleted_at)')
+                    self.conn.commit()
+                    logger.info("Migration complete: UNIQUE constraint removed from content_hash")
+            except Exception as e:
+                logger.warning(f"Migration check for content_hash UNIQUE (non-fatal): {e}")
+
             # Initialize embedding model BEFORE creating vector table
             await self._initialize_embedding_model()
 
